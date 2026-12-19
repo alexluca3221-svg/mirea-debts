@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>РСБО-01-24 — База долгов</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 24px; background: #0f172a; color: #e2e8f0; }
+    .kpi { display: grid; grid-template-columns: repeat(4, minmax(140px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .card { background: #1e293b; border-radius: 10px; padding: 14px; }
+    .grid { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid #334155; text-align: left; }
+    tr:hover { background: #273549; cursor: pointer; }
+    input, select, button { padding: 8px 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #e2e8f0; }
+    button { cursor: pointer; background: #2563eb; border-color: #2563eb; }
+    .row-bar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+    .sql-box { margin-top: 20px; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>РСБО-01-24 — учёт задолженностей</h1>
+
+  <div class="kpi" id="kpi"></div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="row-bar">
+        <input id="search" type="search" placeholder="Поиск по ФИО или ID..." style="flex:1; min-width:200px;" />
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Студент</th>
+            <th>Долги</th>
+            <th>Закрыто</th>
+            <th>Курсов</th>
+          </tr>
+        </thead>
+        <tbody id="students-body"></tbody>
+      </table>
+    </div>
+
+    <div class="card" id="student-card">
+      <h3>Карточка студента</h3>
+      <p>Нажми на строку в таблице, чтобы увидеть курсы.</p>
+    </div>
+  </div>
+
+  <div class="card sql-box">
+    <h3>Аналитические SQL-запросы</h3>
+    <div class="row-bar">
+      <select id="query-select"></select>
+      <button id="run-query" type="button">Выполнить</button>
+    </div>
+    <div id="query-result"></div>
+  </div>
+
+  <script>
+    let allStudents = [];
+
+    function renderKpi(kpi) {
+      const items = [
+        ["Студентов", kpi.students_cnt],
+        ["Курсов", kpi.courses_cnt],
+        ["Записей доступа", kpi.access_cnt],
+        ["Открытых долгов", kpi.open_debts_cnt],
+      ];
+      document.getElementById("kpi").innerHTML = items.map(
+        ([label, val]) => `<div class="card"><div style="opacity:.7;font-size:13px">${label}</div><div style="font-size:24px;font-weight:700">${val ?? 0}</div></div>`
+      ).join("");
+    }
+
+    function renderStudents(list) {
+      const tbody = document.getElementById("students-body");
+      tbody.innerHTML = list.map(s => `
+        <tr data-id="${s.student_id}">
+          <td>${s.full_name} <span style="opacity:.6">(${s.student_id})</span></td>
+          <td>${s.open_debts}</td>
+          <td>${s.cleared_debts}</td>
+          <td>${s.tracked_courses}</td>
+        </tr>
+      `).join("");
+
+      tbody.querySelectorAll("tr").forEach(tr => {
+        tr.addEventListener("click", () => loadStudent(tr.dataset.id));
+      });
+    }
+
+    async function loadStudent(studentId) {
+      const res = await fetch(`/api/students/${encodeURIComponent(studentId)}/courses`);
+      const data = await res.json();
+      const box = document.getElementById("student-card");
+      const rows = (data.courses || []).map(c =>
+        `<li><b>${c.semester_label}</b>: ${c.course_title} — <i>${c.debt_status}</i></li>`
+      ).join("");
+      box.innerHTML = `
+        <h3>${data.student.full_name}</h3>
+        <p style="opacity:.75">${data.student.group_code} · ${data.student.student_id}</p>
+        <ul style="padding-left:18px">${rows || "<li>Нет записей</li>"}</ul>
+      `;
+    }
+
+    async function loadSummary() {
+      const res = await fetch("/api/summary");
+      const data = await res.json();
+      renderKpi(data.kpi || {});
+      allStudents = data.students || [];
+      renderStudents(allStudents);
+    }
+
+    async function loadQueries() {
+      const res = await fetch("/api/queries");
+      const list = await res.json();
+      const sel = document.getElementById("query-select");
+      sel.innerHTML = list.map(q => `<option value="${q.id}">${q.title}</option>`).join("");
+    }
+
+    async function runQuery() {
+      const qid = document.getElementById("query-select").value;
+      if (!qid) return;
+      const res = await fetch(`/api/queries/${encodeURIComponent(qid)}`);
+      const data = await res.json();
+      const rows = data.rows || [];
+      if (!rows.length) {
+        document.getElementById("query-result").innerHTML = "<p>Пусто</p>";
+        return;
+      }
+      const cols = Object.keys(rows[0]);
+      const head = cols.map(c => `<th>${c}</th>`).join("");
+      const body = rows.map(r => `<tr>${cols.map(c => `<td>${r[c] ?? ""}</td>`).join("")}</tr>`).join("");
+      document.getElementById("query-result").innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+    }
+
+    document.getElementById("search").addEventListener("input", (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      const filtered = allStudents.filter(s =>
+        s.full_name.toLowerCase().includes(q) || String(s.student_id).toLowerCase().includes(q)
+      );
+      renderStudents(filtered);
+    });
+
+    document.getElementById("run-query").addEventListener("click", runQuery);
+
+    loadSummary();
+    loadQueries();
+  </script>
+</body>
+</html>
